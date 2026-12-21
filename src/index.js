@@ -77,6 +77,55 @@ export default {
     }
 
     try {
+            if (path === "/api/telegram-webhook" && method === "POST") {
+        const update = await request.json();
+
+        const message = update.message;
+        if (!message?.text || !message.chat?.id) {
+          return json({ success: true });
+        }
+
+        const chatId = String(message.chat.id);
+        const text = message.text.trim();
+
+        if (chatId !== String(env.TELEGRAM_ADMIN_CHAT_ID)) {
+          return json({ success: true });
+        }
+
+        let reply = "Неизвестная команда. Используй /start.";
+
+        if (text === "/start") {
+          reply = [
+            "Добро пожаловать в админ-панель Асель!",
+            "",
+            "Доступные команды:",
+            "/start — главное меню",
+            "/help — список команд"
+          ].join("\n");
+        }
+
+        if (text === "/help") {
+          reply = [
+            "Команды админ-панели:",
+            "/start — главное меню",
+            "/help — помощь"
+          ].join("\n");
+        }
+
+        await fetch(
+          `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              chat_id: chatId,
+              text: reply
+            })
+          }
+        );
+
+        return json({ success: true });
+      }
       if (path === "/api/health" && method === "GET") {
         const db = await env.DB.prepare("SELECT 1 AS connected").first();
         return json({
