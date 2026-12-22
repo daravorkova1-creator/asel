@@ -42,28 +42,308 @@ function todayMoscow() {
   }).format(new Date());
 }
 
-async function notifyAdmin(env, text) {
-  if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_ADMIN_CHAT_ID) {
-    throw new Error("Telegram configuration missing");
+const MAIN_KEYBOARD = {
+  keyboard: [
+    [{ text: "＋ Добавить окошко" }],
+    [{ text: "📅 Посмотреть расписание" }]
+  ],
+  resize_keyboard: true,
+  is_persistent: true
+};
+
+async function telegram(env, method, data) {
+  if (!env.TELEGRAM_BOT_TOKEN) {
+    throw new Error("TELEGRAM_BOT_TOKEN is missing");
   }
 
   const response = await fetch(
-    `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`,
+    `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chat_id: env.TELEGRAM_ADMIN_CHAT_ID,
-        text
-      })
+      body: JSON.stringify(data)
     }
   );
 
   const result = await response.json();
 
   if (!result.ok) {
-    throw new Error(result.description || "Telegram error");
+    throw new Error(result.description || "Telegram API error");
   }
+
+  return result;
+}
+
+async function sendAdmin(env, chatId, text, keyboard = MAIN_KEYBOARD) {
+  return telegram(env, "sendMessage", {
+    chat_id: chatId,
+    text,
+    reply_markup: keyboard
+  });
+}
+
+async function notifyAdmin(env, text) {
+  if (!env.TELEGRAM_ADMIN_CHAT_ID) {
+    throw new Error("TELEGRAM_ADMIN_CHAT_ID is missing");
+  }
+
+  await sendAdmin(env, env.TELEGRAM_ADMIN_CHAT_ID, text);
+}
+
+async function getAdminState(env, chatId) {
+  return env.DB.prepare(`
+    SELECT action, step, data
+    FROM telegram_admin_state
+    WHERE chat_id = ?
+  `).bind(String(chatId)).first();
+}
+
+async function setAdminState(env, chatId, action, step, data = {}) {
+  await env.DB.prepare(`
+    INSERT INTO telegram_admin_state (chat_id, action, step, data, updated_at)
+    VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+    ON CONFLICT(chat_id) DO UPDATE SET
+      action = excluded.action,
+      step = excluded.step,
+      data = excluded.data,
+      updated_at = CURRENT_TIMESTAMP
+  `).bind(
+    String(chatId),
+    action,
+    step,
+    JSON.stringify(data)
+  ).run();
+}
+
+async function clearAdminState(env, chatId) {
+  await env.DB.prepare(`
+    DELETE FROM telegram_admin_state WHERE chat_id = ?
+  `).bind(String(chatId)).run();
+}
+
+async function showSchedule(env, chatId) {
+  const result = await env.DB.prepare(`
+    SELECT s.slot_date, s.slot_time
+    FROM slots s
+    WHERE s.is_active = 1
+      AND s.slot_date >= ?
+      AND NOT EXISTS (
+        SELECT 1
+        FROM bookings b
+        WHERE b.slot_id = s.id
+          AND b.status IN ('pending', 'confirmed')
+      )
+    ORDER BY s.slot_date, s.slot_time
+    LIMIT 100
+  `).bind(todayMoscow()).all();
+
+  const slots = result.results || [];
+
+  if (!slots.length) {
+    await sendAdmin(
+      env,
+      chatId,
+      "Пока нет свободных окошек.\n\nНажми «＋ Добавить окошко», чтобы создать новое."
+    );
+    return;
+  }
+
+  const grouped = {};
+
+  for (const slot of slots) {
+    if (!grouped[slot.slot_date]) {
+      grouped[slot.slot_date] = [];
+    }
+    grouped[slot.slot_date].push(slot.slot_time);
+  }
+
+  const lines = ["📅 СВОБОДНЫЕ ОКОШКИ", ""];
+
+  for (const [date, times] of Object.entries(grouped)) {
+    lines.push(`📌 ${date}`);
+    lines.push(times.map(time => `• ${time}`).join("\n"));
+    lines.push("");
+  }
+
+  await sendAdmin(env, chatId, lines.join("\n"));
+}
+
+async function handleTelegramMessage(env, message) {
+  const chatId = String(message.chat.id);
+  const text = (message.text || "").trim();
+
+  if (chatId !== String(env.TELEGRAM_ADMIN_CHAT_ID)) {
+    return;
+  }
+
+  if (text === "/start" || text === "/help") {
+    await clearAdminState(env, chatId);
+
+    await sendAdmin(
+      env,
+      chatId,
+      [
+        "Добро пожаловать в админ-панель Асель! ✨",
+        "",
+        "Здесь можно управлять расписанием.",
+        "",
+        "Выбери действие:"
+      ].join("\n")
+    );
+    return;
+  }
+
+  if (text === "/cancel" || text === "Отмена") {
+    await clearAdminState(env, chatId);
+    await sendAdmin(env, chatId, "Действие отменено. Возвращаемся в меню.");
+    return;
+  }
+
+  if (text === "＋ Добавить окошко") {
+    await setAdminState(env, chatId, "add_slot", "date");
+
+    await sendAdmin(
+      env,
+      chatId,
+      [
+        "＋ ДОБАВЛЕНИЕ ОКОШКА",
+        "",
+        "Введи дату в формате:",
+        "ГГГГ-ММ-ДД",
+        "",
+        "Например: 2027-01-15",
+        "",
+        "Для отмены отправь /cancel"
+      ].join("\n")
+    );
+    return;
+  }
+
+  if (text === "📅 Посмотреть расписание") {
+    await clearAdminState(env, chatId);
+    await showSchedule(env, chatId);
+    return;
+  }
+
+  const state = await getAdminState(env, chatId);
+
+  if (state?.action === "add_slot" && state.step === "date") {
+    if (!validDate(text) || text < todayMoscow()) {
+      await sendAdmin(
+        env,
+        chatId,
+        "Некорректная дата или дата уже прошла.\nВведи дату в формате ГГГГ-ММ-ДД."
+      );
+      return;
+    }
+
+    await setAdminState(env, chatId, "add_slot", "time", {
+      slot_date: text
+    });
+
+    await sendAdmin(
+      env,
+      chatId,
+      [
+        `Дата: ${text}`,
+        "",
+        "Теперь введи время в формате ЧЧ:ММ.",
+        "Например: 14:30",
+        "",
+        "Для отмены отправь /cancel"
+      ].join("\n")
+    );
+    return;
+  }
+
+  if (state?.action === "add_slot" && state.step === "time") {
+    if (!validTime(text)) {
+      await sendAdmin(
+        env,
+        chatId,
+        "Некорректное время. Введи его в формате ЧЧ:ММ, например 14:30."
+      );
+      return;
+    }
+
+    let data = {};
+
+    try {
+      data = JSON.parse(state.data || "{}");
+    } catch {
+      await clearAdminState(env, chatId);
+      await sendAdmin(env, chatId, "Не удалось прочитать данные. Начни заново.");
+      return;
+    }
+
+    const slotDate = data.slot_date;
+
+    if (!validDate(slotDate) || slotDate < todayMoscow()) {
+      await clearAdminState(env, chatId);
+      await sendAdmin(env, chatId, "Дата устарела. Начни добавление окошка заново.");
+      return;
+    }
+
+    try {
+      const existing = await env.DB.prepare(`
+        SELECT id, is_active
+        FROM slots
+        WHERE slot_date = ? AND slot_time = ?
+        LIMIT 1
+      `).bind(slotDate, text).first();
+
+      if (existing?.is_active === 1) {
+        await clearAdminState(env, chatId);
+        await sendAdmin(
+          env,
+          chatId,
+          `Окошко ${slotDate} в ${text} уже существует.`
+        );
+        return;
+      }
+
+      if (existing) {
+        await env.DB.prepare(`
+          UPDATE slots SET is_active = 1 WHERE id = ?
+        `).bind(existing.id).run();
+      } else {
+        await env.DB.prepare(`
+          INSERT INTO slots (slot_date, slot_time, is_active)
+          VALUES (?, ?, 1)
+        `).bind(slotDate, text).run();
+      }
+
+      await clearAdminState(env, chatId);
+
+      await sendAdmin(
+        env,
+        chatId,
+        [
+          "✅ ОКОШКО ДОБАВЛЕНО!",
+          "",
+          `📅 Дата: ${slotDate}`,
+          `🕒 Время: ${text}`,
+          "",
+          "Окошко сохранено в расписании."
+        ].join("\n")
+      );
+    } catch (error) {
+      console.error("Slot creation error:", error);
+      await sendAdmin(
+        env,
+        chatId,
+        "Не удалось сохранить окошко. Проверь настройки базы данных и попробуй ещё раз."
+      );
+    }
+
+    return;
+  }
+
+  await sendAdmin(
+    env,
+    chatId,
+    "Не поняла команду. Выбери действие кнопкой или отправь /start."
+  );
 }
 
 export default {
@@ -77,57 +357,25 @@ export default {
     }
 
     try {
-            if (path === "/api/telegram-webhook" && method === "POST") {
+      if (path === "/api/telegram-webhook" && method === "POST") {
         const update = await request.json();
 
-        const message = update.message;
-        if (!message?.text || !message.chat?.id) {
-          return json({ success: true });
-        }
-
-        const chatId = String(message.chat.id);
-        const text = message.text.trim();
-
-        if (chatId !== String(env.TELEGRAM_ADMIN_CHAT_ID)) {
-          return json({ success: true });
-        }
-
-        let reply = "Неизвестная команда. Используй /start.";
-
-        if (text === "/start") {
-          reply = [
-            "Добро пожаловать в админ-панель Асель!",
-            "",
-            "Доступные команды:",
-            "/start — главное меню",
-            "/help — список команд"
-          ].join("\n");
-        }
-
-        if (text === "/help") {
-          reply = [
-            "Команды админ-панели:",
-            "/start — главное меню",
-            "/help — помощь"
-          ].join("\n");
-        }
-
-        await fetch(
-          `https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              chat_id: chatId,
-              text: reply
-            })
+        if (update.message?.chat?.id) {
+          try {
+            await handleTelegramMessage(env, update.message);
+          } catch (error) {
+            console.error("Telegram webhook error:", error);
           }
-        );
+        }
 
         return json({ success: true });
       }
+
       if (path === "/api/health" && method === "GET") {
-        const db = await env.DB.prepare("SELECT 1 AS connected").first();
+        const db = await env.DB.prepare(
+          "SELECT 1 AS connected"
+        ).first();
+
         return json({
           success: db?.connected === 1,
           database: db?.connected === 1 ? "connected" : "error"
@@ -175,17 +423,30 @@ export default {
         const body = await request.json();
         const { slot_date, slot_time } = body;
 
-        if (!validDate(slot_date) || !validTime(slot_time) ||
-            slot_date < todayMoscow()) {
+        if (
+          !validDate(slot_date) ||
+          !validTime(slot_time) ||
+          slot_date < todayMoscow()
+        ) {
           return json({ success: false, error: "Invalid date or time" }, 400);
         }
 
-        await env.DB.prepare(`
-          INSERT INTO slots (slot_date, slot_time, is_active)
-          VALUES (?, ?, 1)
-          ON CONFLICT(slot_date, slot_time)
-          DO UPDATE SET is_active = 1
-        `).bind(slot_date, slot_time).run();
+        const existing = await env.DB.prepare(`
+          SELECT id FROM slots
+          WHERE slot_date = ? AND slot_time = ?
+          LIMIT 1
+        `).bind(slot_date, slot_time).first();
+
+        if (existing) {
+          await env.DB.prepare(`
+            UPDATE slots SET is_active = 1 WHERE id = ?
+          `).bind(existing.id).run();
+        } else {
+          await env.DB.prepare(`
+            INSERT INTO slots (slot_date, slot_time, is_active)
+            VALUES (?, ?, 1)
+          `).bind(slot_date, slot_time).run();
+        }
 
         return json({ success: true, message: "Slot added" }, 201);
       }
@@ -302,7 +563,10 @@ export default {
         `).bind(id).first();
 
         if (active) {
-          return json({ success: false, error: "Slot has active booking" }, 409);
+          return json({
+            success: false,
+            error: "Slot has active booking"
+          }, 409);
         }
 
         await env.DB.prepare(
@@ -310,6 +574,10 @@ export default {
         ).bind(id).run();
 
         return json({ success: true });
+      }
+
+      if (!path.startsWith("/api/")) {
+        return env.ASSETS.fetch(request);
       }
 
       return json({ success: false, error: "Endpoint not found" }, 404);
