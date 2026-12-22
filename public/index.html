@@ -920,6 +920,13 @@
     .booking-calendar__day:disabled { opacity:.28; cursor:default; }
     .booking-calendar__day.is-selected { border-color:#70223f; background: #FDF4E3; color:#171214; box-shadow:inset 0 0 0 1px #4b1027; }
     .booking-calendar__note { margin:18px 0 0; color:#72545f; font:11px/1.6 Arial,sans-serif; }
+    .booking-times { margin-top:24px; padding-top:20px; border-top:1px solid rgba(100,29,53,.16); }
+    .booking-times[hidden] { display:none !important; }
+    .booking-times__title { margin:0 0 13px; color:#2b0d1a; font:400 23px/1.2 var(--heading-font); }
+    .booking-times__list { display:flex; flex-wrap:wrap; gap:9px; }
+    .booking-times__item { min-width:82px; min-height:42px; padding:0 14px; border:1px solid rgba(100,29,53,.25); background:transparent; color:#4b1027; font:12px Arial,sans-serif; cursor:pointer; }
+    .booking-times__item.is-selected { border-color:#70223f; background:#70223f; color:#FDF4E3; }
+    .booking-times__empty { margin:0; color:#72545f; font:12px/1.6 Arial,sans-serif; }
     @media(max-width:700px) { .booking-calendar{width:calc(100% - 24px);padding-bottom:30px}.booking-calendar__panel{padding:17px 12px}.booking-calendar__month{font-size:23px;margin-bottom:16px}.booking-calendar__grid{gap:4px}.booking-calendar__day{min-height:42px;font-size:11px}.booking-calendar__weekday{font-size:9px} }
 
 
@@ -2201,7 +2208,8 @@
           <button class="booking-calendar__nav" id="calendarNext" type="button" aria-label="Следующий месяц">›</button>
         </div>
         <div class="booking-calendar__grid" id="calendarGrid" aria-label="Календарь записи"></div>
-        <p class="booking-calendar__note">Выбор даты пока предварительный. Свободное время Асель подтвердит после получения заявки.</p>
+        <div class="booking-times" id="bookingTimes" hidden><h3 class="booking-times__title">Свободное время</h3><div class="booking-times__list" id="bookingTimesList"></div></div>
+        <p class="booking-calendar__note" id="bookingCalendarNote">Доступны только даты, на которые Асель добавила свободное время.</p>
       </section>
     </div>
     <section class="booking-confirmation" id="bookingConfirmation" hidden aria-labelledby="bookingConfirmationTitle">
@@ -2496,6 +2504,12 @@
       const calendarNext = document.getElementById('calendarNext');
       let calendarCursor = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
       let selectedDate = '';
+      let selectedSlot = null;
+      let availableSlots = [];
+      let slotsByDate = {};
+      const timesBox = document.getElementById('bookingTimes');
+      const timesList = document.getElementById('bookingTimesList');
+      const calendarNote = document.getElementById('bookingCalendarNote');
       let bookingStep = 'service';
       if (!openButton || !otherButton || !bookingWindow || !closeButton || !summary || !nextButton || !feedback || !otherMenu || !services || !backButton || !lashOptions || !lashOptionsBack || !calendar || !calendarBack || !calendarGrid || !calendarMonth || !calendarPrev || !calendarNext) return;
 
@@ -2516,6 +2530,9 @@
         if (confirmation) confirmation.hidden = true;
         nextButton.hidden = false;
         selectedDate = '';
+        selectedSlot = null;
+        if (timesBox) timesBox.hidden = true;
+        if (timesList) timesList.innerHTML = '';
         services.hidden = false;
         bookingWindow.querySelectorAll('input[name="lash-color"], input[name="lash-curl"]').forEach((input) => { input.checked = false; });
         nextButton.textContent = 'Продолжить';
@@ -2553,6 +2570,64 @@
         resetSelection();
         bookingWindow.scrollTop = 0;
       };
+      const loadSlots = async () => {
+        if (calendarNote) calendarNote.textContent = 'Загружаем свободные даты…';
+        try {
+          const response = await fetch('/api/slots', { cache: 'no-store' });
+          if (!response.ok) throw new Error('HTTP ' + response.status);
+          const result = await response.json();
+          if (!result.success || !Array.isArray(result.slots)) throw new Error('Некорректный ответ API');
+          availableSlots = result.slots;
+          slotsByDate = {};
+          availableSlots.forEach((slot) => {
+            if (!slotsByDate[slot.slot_date]) slotsByDate[slot.slot_date] = [];
+            slotsByDate[slot.slot_date].push(slot);
+          });
+          Object.values(slotsByDate).forEach((items) => items.sort((a,b) => a.slot_time.localeCompare(b.slot_time)));
+          if (calendarNote) calendarNote.textContent = availableSlots.length
+            ? 'Выбери дату, чтобы увидеть доступное время.'
+            : 'Пока нет свободных окошек. Асель ещё не добавила время в расписание.';
+          return true;
+        } catch (error) {
+          console.error('Не удалось загрузить расписание:', error);
+          if (calendarNote) calendarNote.textContent = 'Не удалось загрузить расписание. Обнови страницу и попробуй снова.';
+          feedback.textContent = 'Не удалось загрузить свободные окошки. Попробуй обновить страницу.';
+          feedback.classList.add('is-visible');
+          return false;
+        }
+      };
+      const renderTimes = () => {
+        if (!timesBox || !timesList) return;
+        timesBox.hidden = !selectedDate;
+        timesList.innerHTML = '';
+        selectedSlot = null;
+        const slots = slotsByDate[selectedDate] || [];
+        if (!slots.length) {
+          const empty = document.createElement('p');
+          empty.className = 'booking-times__empty';
+          empty.textContent = 'На эту дату свободного времени нет.';
+          timesList.appendChild(empty);
+          nextButton.disabled = true;
+          return;
+        }
+        slots.forEach((slot) => {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'booking-times__item';
+          button.textContent = slot.slot_time;
+          button.addEventListener('click', () => {
+            selectedSlot = slot;
+            timesList.querySelectorAll('.booking-times__item').forEach((item) => item.classList.remove('is-selected'));
+            button.classList.add('is-selected');
+            nextButton.disabled = false;
+            const service = bookingWindow.querySelector('input[name="booking-service"]:checked');
+            const dateLabel = selectedDate.split('-').reverse().join('.');
+            summary.innerHTML = '<strong>' + (service ? service.dataset.name : 'Услуга') + '</strong>' + (service ? service.dataset.price : '') + ' · ' + dateLabel + ' · ' + slot.slot_time;
+          });
+          timesList.appendChild(button);
+        });
+        nextButton.disabled = true;
+      };
       const renderCalendar = () => {
         const year = calendarCursor.getFullYear();
         const month = calendarCursor.getMonth();
@@ -2568,7 +2643,7 @@
         for (let day=1; day<=daysInMonth; day++) {
           const date = new Date(year, month, day); const key = [year, String(month+1).padStart(2,'0'), String(day).padStart(2,'0')].join('-');
           const button = document.createElement('button'); button.type='button'; button.className='booking-calendar__day'; button.textContent=day; button.dataset.date=key;
-          button.disabled = date < today;
+          button.disabled = date < today || !slotsByDate[key] || !slotsByDate[key].length;
           if (selectedDate === key) { button.classList.add('is-selected'); button.setAttribute('aria-pressed','true'); }
           else button.setAttribute('aria-pressed','false');
           calendarGrid.appendChild(button);
@@ -2577,7 +2652,7 @@
       };
       const buildConfirmation = () => {
         const selected = bookingWindow.querySelector('input[name="booking-service"]:checked');
-        if (!selected || !selectedDate) return;
+        if (!selected || !selectedDate || !selectedSlot) return;
         const color = bookingWindow.querySelector('input[name="lash-color"]:checked');
         const curl = bookingWindow.querySelector('input[name="lash-curl"]:checked');
         const dateText = selectedDate.split('-').reverse().join('.');
@@ -2590,12 +2665,13 @@
           'Стоимость: ' + selected.dataset.price,
           color ? 'Цвет ресниц: ' + color.value : '',
           curl ? 'Изгиб: ' + curl.value : '',
-          'Желаемая дата: ' + dateText,
+          'Дата: ' + dateText,
+          'Время: ' + selectedSlot.slot_time,
           '',
-          'Подскажите, пожалуйста, есть ли свободное время на эту дату?'
+          'Пожалуйста, подтвердите мою заявку.'
         ].filter(Boolean).join('\n');
         confirmationSummary.textContent = details;
-        summary.innerHTML = '<strong>' + selected.dataset.name + '</strong>' + selected.dataset.price + ' · ' + dateText;
+        summary.innerHTML = '<strong>' + selected.dataset.name + '</strong>' + selected.dataset.price + ' · ' + dateText + ' · ' + selectedSlot.slot_time;
         bookingStep = 'confirmation';
         calendar.hidden = true;
         confirmation.hidden = false;
@@ -2614,7 +2690,9 @@
         let details = selected ? selected.dataset.price : '';
         if (color && curl) details += ' · ' + color.value + ' · изгиб ' + curl.value;
         summary.innerHTML = '<strong>' + (selected ? selected.dataset.name : 'Услуга') + '</strong>' + details + (selectedDate ? ' · ' + selectedDate.split('-').reverse().join('.') : ' · выбери дату');
-        renderCalendar(); bookingWindow.scrollTop = 0;
+        selectedDate = ''; selectedSlot = null;
+        if (timesBox) timesBox.hidden = true;
+        loadSlots().then(() => renderCalendar()); bookingWindow.scrollTop = 0;
       };
       const openBooking = (mode, event) => {
         event.preventDefault();
@@ -2651,6 +2729,8 @@
         calendar.hidden = false;
         nextButton.hidden = false;
         bookingStep = 'calendar';
+        renderCalendar();
+        renderTimes();
         title.textContent = 'Выбор даты';
         lead.textContent = 'Выбери удобный день для записи.';
         bookingWindow.scrollTop = 0;
@@ -2659,7 +2739,9 @@
       calendarNext.addEventListener('click', () => { calendarCursor = new Date(calendarCursor.getFullYear(), calendarCursor.getMonth()+1, 1); renderCalendar(); });
       calendarGrid.addEventListener('click', (event) => {
         const day = event.target.closest('[data-date]'); if (!day || day.disabled) return;
-        selectedDate = day.dataset.date; renderCalendar(); nextButton.disabled=false;
+        selectedDate = day.dataset.date;
+        renderCalendar();
+        renderTimes();
         const selected = bookingWindow.querySelector('input[name="booking-service"]:checked');
         const color = bookingWindow.querySelector('input[name="lash-color"]:checked'); const curl = bookingWindow.querySelector('input[name="lash-curl"]:checked');
         let details = selected ? selected.dataset.price : ''; if (color && curl) details += ' · ' + color.value + ' · изгиб ' + curl.value;
@@ -2697,7 +2779,11 @@
           bookingWindow.scrollTop = 0; return;
         }
         if (bookingStep === 'calendar') {
-          if (!selectedDate) return;
+          if (!selectedDate || !selectedSlot) {
+            feedback.textContent = 'Сначала выбери дату и свободное время.';
+            feedback.classList.add('is-visible');
+            return;
+          }
           buildConfirmation();
           return;
         }
