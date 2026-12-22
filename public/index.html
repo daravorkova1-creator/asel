@@ -2668,6 +2668,12 @@
           'Пожалуйста, подтвердите мою заявку.'
         ].filter(Boolean).join('\n');
         confirmationSummary.textContent = details;
+        if (whatsappLink) {
+          whatsappLink.href = 'https://wa.me/79854462183?text=' + encodeURIComponent(details);
+          whatsappLink.target = '_blank';
+          whatsappLink.rel = 'noopener noreferrer';
+          whatsappLink.removeAttribute('aria-disabled');
+        }
         if (telegramLink) {
           telegramLink.href = 'https://t.me/AselBeautyBookingBot';
           telegramLink.target = '_blank';
