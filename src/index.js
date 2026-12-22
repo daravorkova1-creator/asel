@@ -1,4 +1,3 @@
-
 const SITE_ORIGIN = "https://asel.daravorkova1.workers.dev";
 
 const cors = {
@@ -237,36 +236,35 @@ async function handleTelegramMessage(env, message) {
       return;
     }
 
-    await setAdminState(env, chatId, "add_slot", "time", {
-      slot_date: text
+    await setAdminState(env, chatId, "add_slot", "times", {
+      slot_date: text,
+      times: []
     });
 
     await sendAdmin(
       env,
       chatId,
       [
-        `Дата: ${text}`,
+        `📅 Дата: ${text}`,
         "",
-        "Теперь введи время в формате ЧЧ:ММ.",
-        "Например: 14:30",
-        "",
+        "Введи первое время в формате ЧЧ:ММ, например 10:00.",
+        "После каждого времени можно добавить следующее.",
+        "Когда закончишь, нажми «✅ Готово».",
         "Для отмены отправь /cancel"
-      ].join("\n")
+      ].join("\n"),
+      {
+        keyboard: [
+          [{ text: "✅ Готово" }],
+          [{ text: "Отмена" }]
+        ],
+        resize_keyboard: true
+      }
     );
     return;
   }
 
-  if (state?.action === "add_slot" && state.step === "time") {
-    if (!validTime(text)) {
-      await sendAdmin(
-        env,
-        chatId,
-        "Некорректное время. Введи его в формате ЧЧ:ММ, например 14:30."
-      );
-      return;
-    }
-
-    let data = {};
+  if (state?.action === "add_slot" && state.step === "times") {
+    let data;
 
     try {
       data = JSON.parse(state.data || "{}");
@@ -277,64 +275,112 @@ async function handleTelegramMessage(env, message) {
     }
 
     const slotDate = data.slot_date;
+    const times = Array.isArray(data.times) ? data.times : [];
 
     if (!validDate(slotDate) || slotDate < todayMoscow()) {
       await clearAdminState(env, chatId);
-      await sendAdmin(env, chatId, "Дата устарела. Начни добавление окошка заново.");
+      await sendAdmin(env, chatId, "Дата устарела. Начни добавление заново.");
       return;
     }
 
-    try {
-      const existing = await env.DB.prepare(`
-        SELECT id, is_active
-        FROM slots
-        WHERE slot_date = ? AND slot_time = ?
-        LIMIT 1
-      `).bind(slotDate, text).first();
+    if (text === "＋ Ещё время") {
+      await sendAdmin(env, chatId, "Введи следующее время в формате ЧЧ:ММ, например 14:30.", {
+        keyboard: [[{ text: "✅ Готово" }], [{ text: "Отмена" }]],
+        resize_keyboard: true
+      });
+      return;
+    }
 
-      if (existing?.is_active === 1) {
-        await clearAdminState(env, chatId);
-        await sendAdmin(
-          env,
-          chatId,
-          `Окошко ${slotDate} в ${text} уже существует.`
-        );
+    if (text === "✅ Готово" || text.toLowerCase() === "готово") {
+      if (!times.length) {
+        await sendAdmin(env, chatId, "Ты ещё не добавила ни одного времени. Введи время, например 10:00.");
         return;
       }
 
-      if (existing) {
-        await env.DB.prepare(`
-          UPDATE slots SET is_active = 1 WHERE id = ?
-        `).bind(existing.id).run();
-      } else {
-        await env.DB.prepare(`
-          INSERT INTO slots (slot_date, slot_time, is_active)
-          VALUES (?, ?, 1)
-        `).bind(slotDate, text).run();
-      }
+      try {
+        const added = [];
+        const skipped = [];
 
-      await clearAdminState(env, chatId);
+        for (const time of times) {
+          const existing = await env.DB.prepare(`
+            SELECT id, is_active FROM slots
+            WHERE slot_date = ? AND slot_time = ? LIMIT 1
+          `).bind(slotDate, time).first();
 
-      await sendAdmin(
-        env,
-        chatId,
-        [
-          "✅ ОКОШКО ДОБАВЛЕНО!",
+          if (existing?.is_active === 1) {
+            skipped.push(time);
+          } else if (existing) {
+            await env.DB.prepare(`
+              UPDATE slots SET is_active = 1 WHERE id = ?
+            `).bind(existing.id).run();
+            added.push(time);
+          } else {
+            await env.DB.prepare(`
+              INSERT INTO slots (slot_date, slot_time, is_active)
+              VALUES (?, ?, 1)
+            `).bind(slotDate, time).run();
+            added.push(time);
+          }
+        }
+
+        await clearAdminState(env, chatId);
+
+        const lines = [
+          "✅ СОХРАНЕНИЕ ЗАВЕРШЕНО",
           "",
           `📅 Дата: ${slotDate}`,
-          `🕒 Время: ${text}`,
-          "",
-          "Окошко сохранено в расписании."
-        ].join("\n")
-      );
-    } catch (error) {
-      console.error("Slot creation error:", error);
-      await sendAdmin(
-        env,
-        chatId,
-        "Не удалось сохранить окошко. Проверь настройки базы данных и попробуй ещё раз."
-      );
+          ""
+        ];
+
+        if (added.length) lines.push(`Добавлены: ${added.join(", ")}`);
+        if (skipped.length) lines.push(`Уже существовали: ${skipped.join(", ")}`);
+
+        lines.push("", "Расписание обновлено.");
+
+        await sendAdmin(env, chatId, lines.join("\n"));
+      } catch (error) {
+        console.error("Bulk slot creation error:", error);
+        await sendAdmin(env, chatId, "Не удалось сохранить окошки. Попробуй ещё раз или отправь /cancel.");
+      }
+
+      return;
     }
+
+    if (!validTime(text)) {
+      await sendAdmin(env, chatId, "Некорректное время. Введи ЧЧ:ММ, например 14:30.", {
+        keyboard: [[{ text: "✅ Готово" }], [{ text: "Отмена" }]],
+        resize_keyboard: true
+      });
+      return;
+    }
+
+    if (times.includes(text)) {
+      await sendAdmin(env, chatId, `Время ${text} уже добавлено. Введи другое или нажми «✅ Готово».`, {
+        keyboard: [[{ text: "＋ Ещё время" }, { text: "✅ Готово" }], [{ text: "Отмена" }]],
+        resize_keyboard: true
+      });
+      return;
+    }
+
+    times.push(text);
+
+    await setAdminState(env, chatId, "add_slot", "times", {
+      slot_date: slotDate,
+      times
+    });
+
+    await sendAdmin(
+      env,
+      chatId,
+      `Добавлено время: ${text}\n\nВыбрано: ${times.join(", ")}\n\nВведи ещё одно время или нажми «✅ Готово».`,
+      {
+        keyboard: [
+          [{ text: "＋ Ещё время" }, { text: "✅ Готово" }],
+          [{ text: "Отмена" }]
+        ],
+        resize_keyboard: true
+      }
+    );
 
     return;
   }
