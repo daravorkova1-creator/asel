@@ -2219,9 +2219,28 @@
         <h2 class="lash-options__heading" id="bookingConfirmationTitle">Подтверди заявку</h2>
         
         <div class="booking-confirmation__summary" id="bookingConfirmationSummary"></div>
-        <div class="booking-confirmation__actions">
-          <a class="booking-confirmation__button booking-confirmation__button--whatsapp" id="bookingWhatsApp" href="#" aria-disabled="true">WhatsApp</a>
-          <a class="booking-confirmation__button booking-confirmation__button--telegram" id="bookingTelegram" href="#" aria-disabled="true">Telegram</a>
+        <form id="bookingRequestForm" class="booking-request-form">
+          <label class="booking-request-form__field">
+            <span>Как тебя зовут?</span>
+            <input id="bookingClientName" name="name" type="text" autocomplete="name" maxlength="100" placeholder="Твоё имя" required>
+          </label>
+          <label class="booking-request-form__field">
+            <span>Куда Асель может написать?</span>
+            <select id="bookingContactType" name="contact_type" required>
+              <option value="telegram">Telegram</option>
+              <option value="whatsapp">WhatsApp</option>
+            </select>
+          </label>
+          <label class="booking-request-form__field">
+            <span id="bookingContactLabel">Ник в Telegram или ссылка на профиль</span>
+            <input id="bookingContactValue" name="contact_value" type="text" autocomplete="off" maxlength="150" placeholder="Например, @username" required>
+          </label>
+          <button class="booking-confirmation__button booking-request-form__submit" id="bookingSubmit" type="submit">Отправить заявку</button>
+          <p id="bookingRequestStatus" class="booking-request-form__status" role="status" aria-live="polite"></p>
+        </form>
+        <div class="booking-confirmation__actions" id="bookingMessengerActions" hidden>
+          <a class="booking-confirmation__button booking-confirmation__button--whatsapp" id="bookingWhatsApp" href="#" aria-disabled="true">Написать в WhatsApp</a>
+          <a class="booking-confirmation__button booking-confirmation__button--telegram" id="bookingTelegram" href="#" aria-disabled="true">Открыть Telegram</a>
         </div>
         
       </div>
@@ -2408,6 +2427,86 @@
           }, 60);
         });
       }
+      if (contactTypeInput && contactLabel && contactValueInput) {
+        contactTypeInput.addEventListener('change', () => {
+          const isWhatsApp = contactTypeInput.value === 'whatsapp';
+          contactLabel.textContent = isWhatsApp ? 'Номер WhatsApp' : 'Ник в Telegram или ссылка на профиль';
+          contactValueInput.placeholder = isWhatsApp ? '+7 900 000-00-00' : '@username';
+          contactValueInput.inputMode = isWhatsApp ? 'tel' : 'text';
+        });
+      }
+
+      if (requestForm) requestForm.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (!selectedSlot || !selectedSlot.id) {
+          requestStatus.textContent = 'Не удалось определить выбранное время. Вернись к календарю и выбери окошко ещё раз.';
+          requestStatus.className = 'booking-request-form__status is-error';
+          return;
+        }
+        const selected = bookingWindow.querySelector('input[name="booking-service"]:checked');
+        if (!selected) return;
+        const color = bookingWindow.querySelector('input[name="lash-color"]:checked');
+        const curl = bookingWindow.querySelector('input[name="lash-curl"]:checked');
+        const payload = {
+          name: clientNameInput.value.trim(),
+          contact_type: contactTypeInput.value,
+          contact_value: contactValueInput.value.trim(),
+          slot_id: Number(selectedSlot.id),
+          service_category: (selected.closest('[data-booking-category]')?.querySelector('.booking-category__title')?.textContent || '').trim(),
+          service_name: selected.dataset.name || selected.value,
+          service_price: selected.dataset.price || '',
+          lash_color: color ? color.value : '',
+          lash_curl: curl ? curl.value : ''
+        };
+        if (!payload.name || !payload.contact_value) {
+          requestStatus.textContent = 'Заполни имя и контакт, чтобы отправить заявку.';
+          requestStatus.className = 'booking-request-form__status is-error';
+          return;
+        }
+        submitBookingButton.disabled = true;
+        submitBookingButton.textContent = 'Отправляем…';
+        requestStatus.textContent = '';
+        requestStatus.className = 'booking-request-form__status';
+        try {
+          const response = await fetch('/api/bookings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+          const result = await response.json().catch(() => ({}));
+          if (!response.ok || !result.success) {
+            if (response.status === 409) {
+              throw new Error('Это окошко уже заняли или оно больше недоступно. Вернись к календарю и выбери другое время.');
+            }
+            if (response.status === 400) {
+              throw new Error('Проверь имя и контактные данные. Не удалось отправить заявку.');
+            }
+            throw new Error(result.error || 'Не удалось сохранить заявку. Попробуй ещё раз.');
+          }
+          requestStatus.textContent = 'Заявка №' + result.booking_id + ' сохранена! Асель получила уведомление и подтвердит запись.';
+          requestStatus.className = 'booking-request-form__status is-success';
+          submitBookingButton.hidden = true;
+          Array.from(requestForm.elements).forEach((el) => { el.disabled = true; });
+          if (messengerActions) messengerActions.hidden = false;
+          if (whatsappLink) {
+            const clientMessage = [
+              'Здравствуйте, Асель! Я отправила заявку №' + result.booking_id + ' на сайте.',
+              'Имя: ' + payload.name,
+              'Услуга: ' + payload.service_name,
+              'Дата: ' + selectedDate.split('-').reverse().join('.'),
+              'Время: ' + selectedSlot.slot_time,
+              'Пожалуйста, подтвердите запись.'
+            ].join('\n');
+            whatsappLink.href = 'https://wa.me/79854462183?text=' + encodeURIComponent(clientMessage);
+          }
+        } catch (error) {
+          requestStatus.textContent = error.message || 'Не удалось отправить заявку. Попробуй ещё раз.';
+          requestStatus.className = 'booking-request-form__status is-error';
+          submitBookingButton.disabled = false;
+          submitBookingButton.textContent = 'Повторить отправку';
+        }
+      });
+
       document.addEventListener('keydown', (event) => {
         if (event.key === 'Escape' && !outcallWindow.hidden) closeOutcall();
       });
@@ -2472,6 +2571,20 @@
   </script>
 
 
+
+  <style>
+    .booking-request-form{display:grid;gap:14px;margin:20px 0}
+    .booking-request-form__field{display:grid;gap:7px;color:inherit;font:inherit}
+    .booking-request-form__field span{font-size:13px;letter-spacing:.02em}
+    .booking-request-form__field input,.booking-request-form__field select{box-sizing:border-box;width:100%;min-height:48px;padding:12px 14px;border:1px solid rgba(95,25,48,.25);border-radius:10px;background:#fff;color:#24171b;font:inherit}
+    .booking-request-form__field input:focus,.booking-request-form__field select:focus{outline:2px solid rgba(95,25,48,.35);outline-offset:2px}
+    .booking-request-form__submit{width:100%;cursor:pointer}
+    .booking-request-form__submit:disabled{opacity:.6;cursor:wait}
+    .booking-request-form__status{margin:0;font-size:13px;line-height:1.5}
+    .booking-request-form__status.is-error{color:#a12642}
+    .booking-request-form__status.is-success{color:#28734f}
+  </style>
+
   <script>
     (() => {
       const openButton = document.querySelector('[data-open-booking]');
@@ -2486,6 +2599,14 @@
       const confirmationBack = document.getElementById('confirmationBack');
       const whatsappLink = document.getElementById('bookingWhatsApp');
       const telegramLink = document.getElementById('bookingTelegram');
+      const requestForm = document.getElementById('bookingRequestForm');
+      const clientNameInput = document.getElementById('bookingClientName');
+      const contactTypeInput = document.getElementById('bookingContactType');
+      const contactValueInput = document.getElementById('bookingContactValue');
+      const contactLabel = document.getElementById('bookingContactLabel');
+      const submitBookingButton = document.getElementById('bookingSubmit');
+      const requestStatus = document.getElementById('bookingRequestStatus');
+      const messengerActions = document.getElementById('bookingMessengerActions');
       const title = bookingWindow && bookingWindow.querySelector('.booking-window__title');
       const lead = bookingWindow && bookingWindow.querySelector('.booking-window__lead');
       const otherMenu = document.getElementById('bookingOtherMenu');
@@ -2525,6 +2646,10 @@
         lashOptions.hidden = true;
         calendar.hidden = true;
         if (confirmation) confirmation.hidden = true;
+        if (requestForm) { requestForm.reset(); Array.from(requestForm.elements).forEach((el) => { el.disabled = false; }); }
+        if (submitBookingButton) { submitBookingButton.hidden = false; submitBookingButton.disabled = false; submitBookingButton.textContent = 'Отправить заявку'; }
+        if (requestStatus) { requestStatus.textContent = ''; requestStatus.className = 'booking-request-form__status'; }
+        if (messengerActions) messengerActions.hidden = true;
         nextButton.hidden = false;
         selectedDate = '';
         selectedSlot = null;
