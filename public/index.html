@@ -2486,9 +2486,6 @@
       const confirmationBack = document.getElementById('confirmationBack');
       const whatsappLink = document.getElementById('bookingWhatsApp');
       const telegramLink = document.getElementById('bookingTelegram');
-      [whatsappLink, telegramLink].forEach((link) => {
-        if (link) link.addEventListener('click', (event) => event.preventDefault());
-      });
       const title = bookingWindow && bookingWindow.querySelector('.booking-window__title');
       const lead = bookingWindow && bookingWindow.querySelector('.booking-window__lead');
       const otherMenu = document.getElementById('bookingOtherMenu');
@@ -2671,6 +2668,12 @@
           'Пожалуйста, подтвердите мою заявку.'
         ].filter(Boolean).join('\n');
         confirmationSummary.textContent = details;
+        if (telegramLink) {
+          telegramLink.href = 'https://t.me/DiananailglowBot?text=' + encodeURIComponent(details);
+          telegramLink.target = '_blank';
+          telegramLink.rel = 'noopener noreferrer';
+          telegramLink.removeAttribute('aria-disabled');
+        }
         summary.innerHTML = '<strong>' + selected.dataset.name + '</strong>' + selected.dataset.price + ' · ' + dateText + ' · ' + selectedSlot.slot_time;
         bookingStep = 'confirmation';
         calendar.hidden = true;
