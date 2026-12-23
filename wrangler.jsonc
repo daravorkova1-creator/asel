@@ -9,7 +9,7 @@
     "binding": "ASSETS"
   },
   "vars": {
-    "TELEGRAM_ADMIN_CHAT_IDS": "5378973875,1707618890",
+"TELEGRAM_ADMIN_CHAT_IDS": "5378973875,1707618890",
     "TIMEZONE": "Europe/Moscow",
     "REMINDER_HOURS": "24"
   },
