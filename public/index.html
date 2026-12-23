@@ -2483,7 +2483,9 @@
             }
             throw new Error(result.error || 'Не удалось сохранить заявку. Попробуй ещё раз.');
           }
-          requestStatus.textContent = 'Заявка №' + result.booking_id + ' сохранена! Асель получила уведомление и подтвердит запись.';
+          requestStatus.textContent = result.notification_sent === false
+            ? 'Заявка №' + result.booking_id + ' сохранена, но уведомление Асель не удалось доставить. Свяжись с мастером напрямую, чтобы подтвердить запись.'
+            : 'Заявка №' + result.booking_id + ' сохранена! Асель получила уведомление и подтвердит запись.';
           requestStatus.className = 'booking-request-form__status is-success';
           submitBookingButton.hidden = true;
           Array.from(requestForm.elements).forEach((el) => { el.disabled = true; });
@@ -2722,7 +2724,6 @@
         if (!timesBox || !timesList) return;
         timesBox.hidden = !selectedDate;
         timesList.innerHTML = '';
-        selectedSlot = null;
         const slots = slotsByDate[selectedDate] || [];
         if (!slots.length) {
           const empty = document.createElement('p');
@@ -2737,6 +2738,7 @@
           button.type = 'button';
           button.className = 'booking-times__item';
           button.textContent = slot.slot_time;
+          if (selectedSlot && String(selectedSlot.id) === String(slot.id)) button.classList.add('is-selected');
           button.addEventListener('click', () => {
             selectedSlot = slot;
             timesList.querySelectorAll('.booking-times__item').forEach((item) => item.classList.remove('is-selected'));
@@ -2748,7 +2750,7 @@
           });
           timesList.appendChild(button);
         });
-        nextButton.disabled = true;
+        nextButton.disabled = !(selectedSlot && slots.some((slot) => String(slot.id) === String(selectedSlot.id)));
       };
       const renderCalendar = () => {
         const year = calendarCursor.getFullYear();
@@ -2873,6 +2875,7 @@
       calendarNext.addEventListener('click', () => { calendarCursor = new Date(calendarCursor.getFullYear(), calendarCursor.getMonth()+1, 1); renderCalendar(); });
       calendarGrid.addEventListener('click', (event) => {
         const day = event.target.closest('[data-date]'); if (!day || day.disabled) return;
+        if (selectedDate !== day.dataset.date) selectedSlot = null;
         selectedDate = day.dataset.date;
         renderCalendar();
         renderTimes();
