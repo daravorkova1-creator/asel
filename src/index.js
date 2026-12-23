@@ -1,3 +1,4 @@
+
 const SITE_ORIGIN = "https://asel.daravorkova1.workers.dev";
 
 const cors = {
@@ -81,12 +82,27 @@ async function sendAdmin(env, chatId, text, keyboard = MAIN_KEYBOARD) {
   });
 }
 
-async function notifyAdmin(env, text) {
+async function notifyAdmin(env, text, bookingId) {
   if (!env.TELEGRAM_ADMIN_CHAT_ID) {
     throw new Error("TELEGRAM_ADMIN_CHAT_ID is missing");
   }
 
-  await sendAdmin(env, env.TELEGRAM_ADMIN_CHAT_ID, text);
+  return telegram(env, "sendMessage", {
+    chat_id: env.TELEGRAM_ADMIN_CHAT_ID,
+    text,
+    reply_markup: {
+      inline_keyboard: [[
+        {
+          text: "✅ Подтвердить",
+          callback_data: `booking_confirm:${bookingId}`
+        },
+        {
+          text: "✖️ Отклонить",
+          callback_data: `booking_reject:${bookingId}`
+        }
+      ]]
+    }
+  });
 }
 
 async function getAdminState(env, chatId) {
@@ -284,16 +300,28 @@ async function handleTelegramMessage(env, message) {
     }
 
     if (text === "＋ Ещё время") {
-      await sendAdmin(env, chatId, "Введи следующее время в формате ЧЧ:ММ, например 14:30.", {
-        keyboard: [[{ text: "✅ Готово" }], [{ text: "Отмена" }]],
-        resize_keyboard: true
-      });
+      await sendAdmin(
+        env,
+        chatId,
+        "Введи следующее время в формате ЧЧ:ММ, например 14:30.",
+        {
+          keyboard: [
+            [{ text: "✅ Готово" }],
+            [{ text: "Отмена" }]
+          ],
+          resize_keyboard: true
+        }
+      );
       return;
     }
 
     if (text === "✅ Готово" || text.toLowerCase() === "готово") {
       if (!times.length) {
-        await sendAdmin(env, chatId, "Ты ещё не добавила ни одного времени. Введи время, например 10:00.");
+        await sendAdmin(
+          env,
+          chatId,
+          "Ты ещё не добавила ни одного времени. Введи время, например 10:00."
+        );
         return;
       }
 
@@ -304,7 +332,8 @@ async function handleTelegramMessage(env, message) {
         for (const time of times) {
           const existing = await env.DB.prepare(`
             SELECT id, is_active FROM slots
-            WHERE slot_date = ? AND slot_time = ? LIMIT 1
+            WHERE slot_date = ? AND slot_time = ?
+            LIMIT 1
           `).bind(slotDate, time).first();
 
           if (existing?.is_active === 1) {
@@ -313,12 +342,14 @@ async function handleTelegramMessage(env, message) {
             await env.DB.prepare(`
               UPDATE slots SET is_active = 1 WHERE id = ?
             `).bind(existing.id).run();
+
             added.push(time);
           } else {
             await env.DB.prepare(`
               INSERT INTO slots (slot_date, slot_time, is_active)
               VALUES (?, ?, 1)
             `).bind(slotDate, time).run();
+
             added.push(time);
           }
         }
@@ -332,33 +363,59 @@ async function handleTelegramMessage(env, message) {
           ""
         ];
 
-        if (added.length) lines.push(`Добавлены: ${added.join(", ")}`);
-        if (skipped.length) lines.push(`Уже существовали: ${skipped.join(", ")}`);
+        if (added.length) {
+          lines.push(`Добавлены: ${added.join(", ")}`);
+        }
+
+        if (skipped.length) {
+          lines.push(`Уже существовали: ${skipped.join(", ")}`);
+        }
 
         lines.push("", "Расписание обновлено.");
 
         await sendAdmin(env, chatId, lines.join("\n"));
       } catch (error) {
         console.error("Bulk slot creation error:", error);
-        await sendAdmin(env, chatId, "Не удалось сохранить окошки. Попробуй ещё раз или отправь /cancel.");
+
+        await sendAdmin(
+          env,
+          chatId,
+          "Не удалось сохранить окошки. Попробуй ещё раз или отправь /cancel."
+        );
       }
 
       return;
     }
 
     if (!validTime(text)) {
-      await sendAdmin(env, chatId, "Некорректное время. Введи ЧЧ:ММ, например 14:30.", {
-        keyboard: [[{ text: "✅ Готово" }], [{ text: "Отмена" }]],
-        resize_keyboard: true
-      });
+      await sendAdmin(
+        env,
+        chatId,
+        "Некорректное время. Введи ЧЧ:ММ, например 14:30.",
+        {
+          keyboard: [
+            [{ text: "✅ Готово" }],
+            [{ text: "Отмена" }]
+          ],
+          resize_keyboard: true
+        }
+      );
       return;
     }
 
     if (times.includes(text)) {
-      await sendAdmin(env, chatId, `Время ${text} уже добавлено. Введи другое или нажми «✅ Готово».`, {
-        keyboard: [[{ text: "＋ Ещё время" }, { text: "✅ Готово" }], [{ text: "Отмена" }]],
-        resize_keyboard: true
-      });
+      await sendAdmin(
+        env,
+        chatId,
+        `Время ${text} уже добавлено. Введи другое или нажми «✅ Готово».`,
+        {
+          keyboard: [
+            [{ text: "＋ Ещё время" }, { text: "✅ Готово" }],
+            [{ text: "Отмена" }]
+          ],
+          resize_keyboard: true
+        }
+      );
       return;
     }
 
@@ -392,6 +449,129 @@ async function handleTelegramMessage(env, message) {
   );
 }
 
+async function handleBookingCallback(env, callback) {
+  const chatId = String(
+    callback.message?.chat?.id || callback.from?.id || ""
+  );
+
+  const callbackId = callback.id;
+
+  if (chatId !== String(env.TELEGRAM_ADMIN_CHAT_ID)) {
+    await telegram(env, "answerCallbackQuery", {
+      callback_query_id: callbackId,
+      text: "Нет доступа.",
+      show_alert: true
+    });
+    return;
+  }
+
+  const match = /^(booking_confirm|booking_reject):(\d+)$/.exec(
+    callback.data || ""
+  );
+
+  if (!match) {
+    await telegram(env, "answerCallbackQuery", {
+      callback_query_id: callbackId,
+      text: "Неизвестное действие."
+    });
+    return;
+  }
+
+  const bookingId = Number(match[2]);
+
+  const nextStatus =
+    match[1] === "booking_confirm" ? "confirmed" : "rejected";
+
+  const booking = await env.DB.prepare(`
+    SELECT
+      b.id,
+      b.status,
+      c.name,
+      c.contact_type,
+      c.contact_value,
+      b.service_name,
+      b.service_price,
+      s.slot_date,
+      s.slot_time
+    FROM bookings b
+    JOIN customers c ON c.id = b.customer_id
+    JOIN slots s ON s.id = b.slot_id
+    WHERE b.id = ?
+  `).bind(bookingId).first();
+
+  if (!booking) {
+    await telegram(env, "answerCallbackQuery", {
+      callback_query_id: callbackId,
+      text: "Заявка не найдена.",
+      show_alert: true
+    });
+    return;
+  }
+
+  if (booking.status !== "pending") {
+    await telegram(env, "answerCallbackQuery", {
+      callback_query_id: callbackId,
+      text: "Эта заявка уже обработана.",
+      show_alert: true
+    });
+    return;
+  }
+
+  const update = await env.DB.prepare(`
+    UPDATE bookings
+    SET status = ?
+    WHERE id = ? AND status = 'pending'
+  `).bind(nextStatus, bookingId).run();
+
+  if (!update.meta?.changes) {
+    await telegram(env, "answerCallbackQuery", {
+      callback_query_id: callbackId,
+      text: "Заявка уже обработана.",
+      show_alert: true
+    });
+    return;
+  }
+
+  const statusText =
+    nextStatus === "confirmed"
+      ? "✅ ЗАПИСЬ ПОДТВЕРЖДЕНА"
+      : "✖️ ЗАЯВКА ОТКЛОНЕНА";
+
+  const details = [
+    statusText,
+    `Заявка №${booking.id}`,
+    `Клиент: ${booking.name}`,
+    `Услуга: ${booking.service_name}`,
+    `Дата: ${booking.slot_date}`,
+    `Время: ${booking.slot_time}`,
+    `Контакт: ${booking.contact_type} — ${booking.contact_value}`,
+    nextStatus === "rejected"
+      ? "Окошко снова доступно для записи."
+      : "Время закреплено за клиентом."
+  ].join("\n");
+
+  await telegram(env, "answerCallbackQuery", {
+    callback_query_id: callbackId,
+    text:
+      nextStatus === "confirmed"
+        ? "Запись подтверждена"
+        : "Заявка отклонена"
+  });
+
+  if (callback.message?.chat?.id && callback.message?.message_id) {
+    await telegram(env, "editMessageText", {
+      chat_id: callback.message.chat.id,
+      message_id: callback.message.message_id,
+      text: details,
+      reply_markup: {
+        inline_keyboard: []
+      }
+    });
+  } else {
+    await sendAdmin(env, chatId, details);
+  }
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -399,19 +579,24 @@ export default {
     const method = request.method;
 
     if (method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: cors });
+      return new Response(null, {
+        status: 204,
+        headers: cors
+      });
     }
 
     try {
       if (path === "/api/telegram-webhook" && method === "POST") {
         const update = await request.json();
 
-        if (update.message?.chat?.id) {
-          try {
+        try {
+          if (update.callback_query) {
+            await handleBookingCallback(env, update.callback_query);
+          } else if (update.message?.chat?.id) {
             await handleTelegramMessage(env, update.message);
-          } catch (error) {
-            console.error("Telegram webhook error:", error);
           }
+        } catch (error) {
+          console.error("Telegram webhook error:", error);
         }
 
         return json({ success: true });
@@ -432,7 +617,10 @@ export default {
         const date = url.searchParams.get("date");
 
         if (date && !validDate(date)) {
-          return json({ success: false, error: "Invalid date" }, 400);
+          return json({
+            success: false,
+            error: "Invalid date"
+          }, 400);
         }
 
         let sql = `
@@ -441,7 +629,8 @@ export default {
           WHERE s.is_active = 1
             AND s.slot_date >= ?
             AND NOT EXISTS (
-              SELECT 1 FROM bookings b
+              SELECT 1
+              FROM bookings b
               WHERE b.slot_id = s.id
                 AND b.status IN ('pending', 'confirmed')
             )
@@ -456,14 +645,22 @@ export default {
 
         sql += " ORDER BY s.slot_date, s.slot_time";
 
-        const result = await env.DB.prepare(sql).bind(...params).all();
+        const result = await env.DB.prepare(sql)
+          .bind(...params)
+          .all();
 
-        return json({ success: true, slots: result.results });
+        return json({
+          success: true,
+          slots: result.results
+        });
       }
 
       if (path === "/api/slots" && method === "POST") {
         if (!isAdmin(request, env)) {
-          return json({ success: false, error: "Unauthorized" }, 401);
+          return json({
+            success: false,
+            error: "Unauthorized"
+          }, 401);
         }
 
         const body = await request.json();
@@ -474,18 +671,24 @@ export default {
           !validTime(slot_time) ||
           slot_date < todayMoscow()
         ) {
-          return json({ success: false, error: "Invalid date or time" }, 400);
+          return json({
+            success: false,
+            error: "Invalid date or time"
+          }, 400);
         }
 
         const existing = await env.DB.prepare(`
-          SELECT id FROM slots
+          SELECT id
+          FROM slots
           WHERE slot_date = ? AND slot_time = ?
           LIMIT 1
         `).bind(slot_date, slot_time).first();
 
         if (existing) {
           await env.DB.prepare(`
-            UPDATE slots SET is_active = 1 WHERE id = ?
+            UPDATE slots
+            SET is_active = 1
+            WHERE id = ?
           `).bind(existing.id).run();
         } else {
           await env.DB.prepare(`
@@ -494,57 +697,99 @@ export default {
           `).bind(slot_date, slot_time).run();
         }
 
-        return json({ success: true, message: "Slot added" }, 201);
+        return json({
+          success: true,
+          message: "Slot added"
+        }, 201);
       }
 
       if (path === "/api/bookings" && method === "POST") {
         const body = await request.json();
 
         const {
-          name, contact_type, contact_value,
-          slot_id, service_category, service_name,
-          service_price, lash_color, lash_curl
+          name,
+          contact_type,
+          contact_value,
+          slot_id,
+          service_category,
+          service_name,
+          service_price,
+          lash_color,
+          lash_curl
         } = body;
 
         if (
-          typeof name !== "string" || !name.trim() ||
+          typeof name !== "string" ||
+          !name.trim() ||
           !["telegram", "whatsapp"].includes(contact_type) ||
-          typeof contact_value !== "string" || !contact_value.trim() ||
+          typeof contact_value !== "string" ||
+          !contact_value.trim() ||
           !Number.isInteger(Number(slot_id)) ||
-          typeof service_name !== "string" || !service_name.trim()
+          typeof service_name !== "string" ||
+          !service_name.trim()
         ) {
-          return json({ success: false, error: "Invalid booking data" }, 400);
+          return json({
+            success: false,
+            error: "Invalid booking data"
+          }, 400);
         }
 
         const slot = await env.DB.prepare(`
           SELECT id, slot_date, slot_time
           FROM slots
-          WHERE id = ? AND is_active = 1 AND slot_date >= ?
+          WHERE id = ?
+            AND is_active = 1
+            AND slot_date >= ?
         `).bind(Number(slot_id), todayMoscow()).first();
 
         if (!slot) {
-          return json({ success: false, error: "Slot unavailable" }, 409);
+          return json({
+            success: false,
+            error: "Slot unavailable"
+          }, 409);
         }
 
-        const customer = await env.DB.prepare(`
-          INSERT INTO customers (name, contact_type, contact_value)
-          VALUES (?, ?, ?)
-          ON CONFLICT(contact_type, contact_value)
-          DO UPDATE SET name = excluded.name, updated_at = CURRENT_TIMESTAMP
-          RETURNING id
+        let customer = await env.DB.prepare(`
+          SELECT id
+          FROM customers
+          WHERE contact_type = ? AND contact_value = ?
+          LIMIT 1
         `).bind(
-          name.trim(),
           contact_type,
           contact_value.trim()
         ).first();
+
+        if (customer) {
+          await env.DB.prepare(`
+            UPDATE customers
+            SET name = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+          `).bind(name.trim(), customer.id).run();
+        } else {
+          customer = await env.DB.prepare(`
+            INSERT INTO customers (name, contact_type, contact_value)
+            VALUES (?, ?, ?)
+            RETURNING id
+          `).bind(
+            name.trim(),
+            contact_type,
+            contact_value.trim()
+          ).first();
+        }
 
         let booking;
 
         try {
           booking = await env.DB.prepare(`
             INSERT INTO bookings (
-              customer_id, slot_id, service_category, service_name,
-              service_price, lash_color, lash_curl, status
+              customer_id,
+              slot_id,
+              service_category,
+              service_name,
+              service_price,
+              lash_color,
+              lash_curl,
+              status
             )
             VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')
             RETURNING id
@@ -558,10 +803,23 @@ export default {
             lash_curl || ""
           ).first();
         } catch (error) {
+          const message = String(error?.message || error);
+
+          if (
+            /UNIQUE constraint failed|constraint/i.test(message)
+          ) {
+            return json({
+              success: false,
+              error: "Slot already booked"
+            }, 409);
+          }
+
+          console.error("Booking insert failed:", error);
+
           return json({
             success: false,
-            error: "Slot already booked"
-          }, 409);
+            error: "Could not save booking"
+          }, 500);
         }
 
         const message = [
@@ -580,16 +838,20 @@ export default {
           "Статус: ожидает подтверждения."
         ].join("\n");
 
+        let notificationSent = true;
+
         try {
-          await notifyAdmin(env, message);
+          await notifyAdmin(env, message, booking.id);
         } catch (error) {
+          notificationSent = false;
           console.error("Telegram notification failed:", error);
         }
 
         return json({
           success: true,
           booking_id: booking.id,
-          status: "pending"
+          status: "pending",
+          notification_sent: notificationSent
         }, 201);
       }
 
@@ -597,14 +859,19 @@ export default {
 
       if (deleteMatch && method === "DELETE") {
         if (!isAdmin(request, env)) {
-          return json({ success: false, error: "Unauthorized" }, 401);
+          return json({
+            success: false,
+            error: "Unauthorized"
+          }, 401);
         }
 
         const id = Number(deleteMatch[1]);
 
         const active = await env.DB.prepare(`
-          SELECT id FROM bookings
-          WHERE slot_id = ? AND status IN ('pending', 'confirmed')
+          SELECT id
+          FROM bookings
+          WHERE slot_id = ?
+            AND status IN ('pending', 'confirmed')
           LIMIT 1
         `).bind(id).first();
 
@@ -615,9 +882,11 @@ export default {
           }, 409);
         }
 
-        await env.DB.prepare(
-          "UPDATE slots SET is_active = 0 WHERE id = ?"
-        ).bind(id).run();
+        await env.DB.prepare(`
+          UPDATE slots
+          SET is_active = 0
+          WHERE id = ?
+        `).bind(id).run();
 
         return json({ success: true });
       }
@@ -626,11 +895,18 @@ export default {
         return env.ASSETS.fetch(request);
       }
 
-      return json({ success: false, error: "Endpoint not found" }, 404);
+      return json({
+        success: false,
+        error: "Endpoint not found"
+      }, 404);
 
     } catch (error) {
       console.error("API error:", error);
-      return json({ success: false, error: "Server error" }, 500);
+
+      return json({
+        success: false,
+        error: "Server error"
+      }, 500);
     }
   }
 };
