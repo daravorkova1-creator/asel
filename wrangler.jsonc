@@ -4,21 +4,20 @@
   "name": "asel",
   "main": "src/index.js",
   "compatibility_date": "2026-12-21",
-
   "assets": {
     "directory": "./public",
     "binding": "ASSETS"
   },
-
   "vars": {
-    "TELEGRAM_ADMIN_CHAT_ID": "5378973875"
+    "TELEGRAM_ADMIN_CHAT_IDS": "ТВОЙ_ID,ID_АСЕЛЬ",
+    "TIMEZONE": "Europe/Moscow",
+    "REMINDER_HOURS": "24"
   },
-
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "asel-booking-db",
-      "database_id": "3716abaf-84ef-4619-a3bb-c0a48a5e0ba3"
+      "database_id": "ТВОЙ_ТЕКУЩИЙ_DATABASE_ID"
     }
   ]
 }
