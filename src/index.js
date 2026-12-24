@@ -12,7 +12,8 @@ function json(data, status = 200) {
     status,
     headers: {
       ...cors,
-      "Content-Type": "application/json; charset=utf-8"
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store"
     }
   });
 }
@@ -34,12 +35,18 @@ function validTime(value) {
 }
 
 function todayMoscow() {
-  return new Intl.DateTimeFormat("en-CA", {
+  const parts = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Europe/Moscow",
     year: "numeric",
     month: "2-digit",
     day: "2-digit"
-  }).format(new Date());
+  }).formatToParts(new Date());
+
+  const values = Object.fromEntries(
+    parts.map(part => [part.type, part.value])
+  );
+
+  return `${values.year}-${values.month}-${values.day}`;
 }
 
 const MAIN_KEYBOARD = {
@@ -136,15 +143,13 @@ async function notifyAdmin(env, text, bookingId) {
   ).length;
 
   if (!delivered) {
-    const firstError = results.find(
+    throw results.find(
       result => result.status === "rejected"
-    )?.reason;
-
-    throw firstError || new Error("Could not notify any admin");
+    )?.reason || new Error("Telegram notification failed");
   }
 
   if (delivered !== adminIds.length) {
-    console.error("Some admin notifications failed:", results);
+    console.error("Some admin notifications failed", results);
   }
 
   return {
@@ -205,7 +210,7 @@ async function showSchedule(env, chatId) {
     SELECT s.slot_date, s.slot_time
     FROM slots s
     WHERE s.is_active = 1
-      AND s.slot_date >= ?
+      AND date(s.slot_date) >= date(?)
       AND NOT EXISTS (
         SELECT 1
         FROM bookings b
@@ -421,8 +426,6 @@ async function handleTelegramMessage(env, message) {
 
       return;
     }
-
-    // SAVE ALL TIMES
 
     if (text === "✅ Готово" || text.toLowerCase() === "готово") {
       if (!times.length) {
@@ -775,7 +778,7 @@ export default {
           SELECT s.id, s.slot_date, s.slot_time
           FROM slots s
           WHERE s.is_active = 1
-            AND s.slot_date >= ?
+            AND date(s.slot_date) >= date(?)
             AND NOT EXISTS (
               SELECT 1
               FROM bookings b
@@ -787,7 +790,7 @@ export default {
         const params = [todayMoscow()];
 
         if (date) {
-          sql += " AND s.slot_date = ?";
+          sql += " AND date(s.slot_date) = date(?)";
           params.push(date);
         }
 
@@ -799,7 +802,7 @@ export default {
 
         return json({
           success: true,
-          slots: result.results
+          slots: result.results || []
         });
       }
 
@@ -891,7 +894,7 @@ export default {
           FROM slots
           WHERE id = ?
             AND is_active = 1
-            AND slot_date >= ?
+            AND date(slot_date) >= date(?)
         `).bind(
           Number(slot_id),
           todayMoscow()
@@ -997,12 +1000,18 @@ export default {
           "Статус: ожидает подтверждения."
         ].join("\n");
 
-        let notificationSent = true;
+        let notificationSent = false;
+        let notificationResult = null;
 
         try {
-          await notifyAdmin(env, message, booking.id);
+          notificationResult = await notifyAdmin(
+            env,
+            message,
+            booking.id
+          );
+
+          notificationSent = notificationResult.delivered > 0;
         } catch (error) {
-          notificationSent = false;
           console.error("Telegram notification failed:", error);
         }
 
@@ -1010,7 +1019,8 @@ export default {
           success: true,
           booking_id: booking.id,
           status: "pending",
-          notification_sent: notificationSent
+          notification_sent: notificationSent,
+          admins_notified: notificationResult?.delivered || 0
         }, 201);
       }
 
