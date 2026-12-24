@@ -2588,6 +2588,7 @@
   </style>
 
   <script>
+
     (() => {
       const openButton = document.querySelector('[data-open-booking]');
       const otherButton = document.querySelector('[data-open-other]');
@@ -2701,7 +2702,8 @@
           if (!response.ok) throw new Error('HTTP ' + response.status);
           const result = await response.json();
           if (!result.success || !Array.isArray(result.slots)) throw new Error('Некорректный ответ API');
-          availableSlots = result.slots;
+          availableSlots = result.slots
+            .filter(slot => slot && /^\d{4}-\d{2}-\d{2}$/.test(slot.slot_date || '') && /^([01]\d|2[0-3]):[0-5]\d$/.test(slot.slot_time || ''));
           slotsByDate = {};
           availableSlots.forEach((slot) => {
             if (!slotsByDate[slot.slot_date]) slotsByDate[slot.slot_date] = [];
@@ -2802,7 +2804,7 @@
           whatsappLink.removeAttribute('aria-disabled');
         }
         if (telegramLink) {
-          telegramLink.href = 'https://t.me/AselBeautyBookingBot';
+          telegramLink.href = 'https://t.me/Asel_makeup?text=' + encodeURIComponent(details);
           telegramLink.target = '_blank';
           telegramLink.rel = 'noopener noreferrer';
           telegramLink.removeAttribute('aria-disabled');
@@ -2816,19 +2818,39 @@
         lead.textContent = '';
         bookingWindow.scrollTop = 0;
       };
-      const showCalendar = () => {
-        services.hidden = true; lashOptions.hidden = true; calendar.hidden = false;
-        bookingStep = 'calendar'; title.textContent = 'Выбор даты'; lead.textContent = 'Выбери удобный день для записи.';
-        nextButton.disabled = !selectedDate; nextButton.textContent = 'Продолжить';
+      const showCalendar = async () => {
+        services.hidden = true;
+        lashOptions.hidden = true;
+        calendar.hidden = false;
+        bookingStep = 'calendar';
+        title.textContent = 'Выбор даты';
+        lead.textContent = 'Выбери удобный день для записи.';
+        nextButton.disabled = true;
+        nextButton.textContent = 'Продолжить';
         const selected = bookingWindow.querySelector('input[name="booking-service"]:checked');
         const color = bookingWindow.querySelector('input[name="lash-color"]:checked');
         const curl = bookingWindow.querySelector('input[name="lash-curl"]:checked');
         let details = selected ? selected.dataset.price : '';
         if (color && curl) details += ' · ' + color.value + ' · изгиб ' + curl.value;
-        summary.innerHTML = '<strong>' + (selected ? selected.dataset.name : 'Услуга') + '</strong>' + details + (selectedDate ? ' · ' + selectedDate.split('-').reverse().join('.') : ' · выбери дату');
-        selectedDate = ''; selectedSlot = null;
+        summary.innerHTML = '<strong>' + (selected ? selected.dataset.name : 'Услуга') + '</strong>' + details + ' · выбери дату';
+        selectedDate = '';
+        selectedSlot = null;
         if (timesBox) timesBox.hidden = true;
-        loadSlots().then(() => renderCalendar()); bookingWindow.scrollTop = 0;
+        if (timesList) timesList.innerHTML = '';
+        const loaded = await loadSlots();
+        if (loaded) {
+          const today = new Date();
+          today.setHours(0, 0, 0, 0);
+          const currentMonthHasSlots = Object.keys(slotsByDate).some(key => key.startsWith(`${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,'0')}`));
+          if (!currentMonthHasSlots && availableSlots.length) {
+            const first = availableSlots.map(slot => slot.slot_date).sort()[0].split('-').map(Number);
+            calendarCursor = new Date(first[0], first[1] - 1, 1);
+          } else {
+            calendarCursor = new Date(today.getFullYear(), today.getMonth(), 1);
+          }
+        }
+        renderCalendar();
+        bookingWindow.scrollTop = 0;
       };
       const openBooking = (mode, event) => {
         event.preventDefault();
@@ -2933,11 +2955,128 @@
         feedback.classList.add('is-visible');
         feedback.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       });
+      if (contactTypeInput && contactLabel && contactValueInput) {
+        contactTypeInput.addEventListener('change', () => {
+          const isWhatsApp = contactTypeInput.value === 'whatsapp';
+          contactLabel.textContent = isWhatsApp ? 'Номер WhatsApp с кодом страны' : 'Ник в Telegram или ссылка на профиль';
+          contactValueInput.placeholder = isWhatsApp ? '+7 900 000-00-00' : '@username';
+          contactValueInput.type = 'text';
+        });
+      }
+
+      if (requestForm) {
+        requestForm.addEventListener('submit', async (event) => {
+          event.preventDefault();
+          const selected = bookingWindow.querySelector('input[name="booking-service"]:checked');
+          if (!selected || !selectedSlot || !selectedDate) {
+            requestStatus.textContent = 'Сначала выбери услугу, дату и время.';
+            requestStatus.className = 'booking-request-form__status is-error';
+            return;
+          }
+          if (!requestForm.reportValidity()) return;
+
+          const category = selected.closest('[data-booking-category]');
+          const color = bookingWindow.querySelector('input[name="lash-color"]:checked');
+          const curl = bookingWindow.querySelector('input[name="lash-curl"]:checked');
+          const payload = {
+            name: clientNameInput.value.trim(),
+            contact_type: contactTypeInput.value,
+            contact_value: contactValueInput.value.trim(),
+            slot_id: Number(selectedSlot.id),
+            service_category: category ? category.querySelector('.booking-category__title').textContent.trim() : 'Ресницы',
+            service_name: selected.dataset.name,
+            service_price: selected.dataset.price,
+            lash_color: color ? color.value : '',
+            lash_curl: curl ? curl.value : ''
+          };
+
+          // Open a temporary tab synchronously during the click to avoid popup blocking after fetch.
+          const messengerWindow = window.open('about:blank', '_blank');
+
+          submitBookingButton.disabled = true;
+          submitBookingButton.textContent = 'Отправляем…';
+          requestStatus.textContent = 'Сохраняем заявку…';
+          requestStatus.className = 'booking-request-form__status';
+
+          // Prepare messenger destinations. The booking is saved first; links are shown only after API success.
+          const dateText = selectedDate.split('-').reverse().join('.');
+          const details = [
+            'Здравствуйте, Асель! Новая заявка с сайта.',
+            'Клиент: ' + payload.name,
+            'Контакт клиента: ' + payload.contact_type + ' — ' + payload.contact_value,
+            'Услуга: ' + payload.service_name,
+            'Категория: ' + payload.service_category,
+            'Стоимость: ' + payload.service_price,
+            payload.lash_color ? 'Цвет ресниц: ' + payload.lash_color : '',
+            payload.lash_curl ? 'Изгиб: ' + payload.lash_curl : '',
+            'Дата: ' + dateText,
+            'Время: ' + selectedSlot.slot_time,
+            'Пожалуйста, подтвердите запись.'
+          ].filter(Boolean).join('\n');
+
+          try {
+            const response = await fetch('/api/bookings', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+              cache: 'no-store'
+            });
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok || !result.success) {
+              const messages = {
+                400: 'Проверь имя и контактные данные.',
+                409: 'Это время уже заняли. Вернись к календарю и выбери другое окошко.',
+                500: 'Не удалось сохранить заявку. Попробуй ещё раз позже.',
+                503: 'Приём заявок временно недоступен.'
+              };
+              throw new Error(result.error || messages[response.status] || 'Не удалось отправить заявку. Попробуй ещё раз.');
+            }
+
+            const finalText = details + '\nНомер заявки: ' + result.booking_id;
+            const encoded = encodeURIComponent(finalText);
+            const whatsappUrl = 'https://wa.me/79854462183?text=' + encoded;
+            const telegramUrl = 'https://t.me/Asel_makeup?text=' + encoded;
+
+            whatsappLink.href = whatsappUrl;
+            whatsappLink.target = '_blank';
+            whatsappLink.rel = 'noopener noreferrer';
+            whatsappLink.removeAttribute('aria-disabled');
+            telegramLink.href = telegramUrl;
+            telegramLink.target = '_blank';
+            telegramLink.rel = 'noopener noreferrer';
+            telegramLink.removeAttribute('aria-disabled');
+
+            requestStatus.textContent = result.notification_sent
+              ? 'Заявка сохранена! Асель получила уведомление. Открой мессенджер, чтобы отправить сообщение.'
+              : 'Заявка сохранена, но уведомление мастеру не отправилось. Открой мессенджер и отправь сообщение вручную.';
+            requestStatus.className = 'booking-request-form__status is-success';
+            submitBookingButton.hidden = true;
+            messengerActions.hidden = false;
+
+            // Open the messenger selected in the form after the booking has been safely saved.
+            const destination = payload.contact_type === 'whatsapp' ? whatsappUrl : telegramUrl;
+            if (messengerWindow && !messengerWindow.closed) {
+              messengerWindow.location.href = destination;
+            } else {
+              requestStatus.textContent += ' Если приложение не открылось автоматически, нажми кнопку ниже.';
+            }
+          } catch (error) {
+            if (messengerWindow && !messengerWindow.closed) messengerWindow.close();
+            console.error('Booking submission failed:', error);
+            requestStatus.textContent = error.message || 'Ошибка отправки заявки.';
+            requestStatus.className = 'booking-request-form__status is-error';
+            submitBookingButton.disabled = false;
+            submitBookingButton.textContent = 'Отправить заявку';
+          }
+        });
+      }
+
       document.addEventListener('keydown', (event) => {
         if (event.key === 'Escape' && !bookingWindow.hidden) closeBooking();
       });
     })();
-  </script>
+  
+</script>
 
 </body>
 </html>
