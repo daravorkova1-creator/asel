@@ -2227,13 +2227,14 @@
           <label class="booking-request-form__field">
             <span>Куда Асель может написать?</span>
             <select id="bookingContactType" name="contact_type" required>
+              <option value="" selected disabled>Выбери мессенджер</option>
               <option value="telegram">Telegram</option>
               <option value="whatsapp">WhatsApp</option>
             </select>
           </label>
           <label class="booking-request-form__field">
-            <span id="bookingContactLabel">Ник в Telegram или ссылка на профиль</span>
-            <input id="bookingContactValue" name="contact_value" type="text" autocomplete="off" maxlength="150" placeholder="Например, @username" required>
+            <span id="bookingContactLabel">Сначала выбери мессенджер</span>
+            <input id="bookingContactValue" name="contact_value" type="text" autocomplete="off" maxlength="150" placeholder="Укажи контакт для связи" required disabled>
           </label>
           <button class="booking-confirmation__button booking-request-form__submit" id="bookingSubmit" type="submit">Отправить заявку</button>
           <p id="bookingRequestStatus" class="booking-request-form__status" role="status" aria-live="polite"></p>
@@ -2430,9 +2431,12 @@
       if (contactTypeInput && contactLabel && contactValueInput) {
         contactTypeInput.addEventListener('change', () => {
           const isWhatsApp = contactTypeInput.value === 'whatsapp';
-          contactLabel.textContent = isWhatsApp ? 'Номер WhatsApp' : 'Ник в Telegram или ссылка на профиль';
-          contactValueInput.placeholder = isWhatsApp ? '+7 900 000-00-00' : '@username';
+          contactLabel.textContent = isWhatsApp ? 'Обязательный номер WhatsApp' : 'Обязательный контакт Telegram';
+          contactValueInput.placeholder = isWhatsApp ? '+7 900 000-00-00' : '@username или номер телефона';
+          contactValueInput.disabled = false;
+          contactValueInput.required = true;
           contactValueInput.inputMode = isWhatsApp ? 'tel' : 'text';
+          contactValueInput.value = '';
         });
       }
 
@@ -2461,6 +2465,24 @@
         if (!payload.name || !payload.contact_value) {
           requestStatus.textContent = 'Заполни имя и контакт, чтобы отправить заявку.';
           requestStatus.className = 'booking-request-form__status is-error';
+          return;
+        }
+        if (!['telegram', 'whatsapp'].includes(payload.contact_type)) {
+          requestStatus.textContent = 'Выбери, куда Асель может написать: в Telegram или WhatsApp.';
+          requestStatus.className = 'booking-request-form__status is-error';
+          contactTypeInput.focus();
+          return;
+        }
+        if (payload.contact_type === 'whatsapp' && payload.contact_value.replace(/\D/g, '').length < 10) {
+          requestStatus.textContent = 'Укажи корректный номер WhatsApp с кодом страны.';
+          requestStatus.className = 'booking-request-form__status is-error';
+          contactValueInput.focus();
+          return;
+        }
+        if (payload.contact_type === 'telegram' && !(/^(?:@[A-Za-z0-9_]{5,}|https?:\/\/(?:t\.me|telegram\.me)\/[^\s]+|\+?[0-9()\s-]{10,})$/i.test(payload.contact_value))) {
+          requestStatus.textContent = 'Укажи @username, ссылку на профиль или номер телефона Telegram.';
+          requestStatus.className = 'booking-request-form__status is-error';
+          contactValueInput.focus();
           return;
         }
         submitBookingButton.disabled = true;
@@ -2958,9 +2980,12 @@
       if (contactTypeInput && contactLabel && contactValueInput) {
         contactTypeInput.addEventListener('change', () => {
           const isWhatsApp = contactTypeInput.value === 'whatsapp';
-          contactLabel.textContent = isWhatsApp ? 'Номер WhatsApp с кодом страны' : 'Ник в Telegram или ссылка на профиль';
-          contactValueInput.placeholder = isWhatsApp ? '+7 900 000-00-00' : '@username';
-          contactValueInput.type = 'text';
+          contactLabel.textContent = isWhatsApp ? 'Обязательный номер WhatsApp' : 'Обязательный контакт Telegram';
+          contactValueInput.placeholder = isWhatsApp ? '+7 900 000-00-00' : '@username или номер телефона';
+          contactValueInput.disabled = false;
+          contactValueInput.required = true;
+          contactValueInput.inputMode = isWhatsApp ? 'tel' : 'text';
+          contactValueInput.value = '';
         });
       }
 
