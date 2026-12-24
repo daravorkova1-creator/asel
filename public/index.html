@@ -2804,7 +2804,7 @@
           whatsappLink.removeAttribute('aria-disabled');
         }
         if (telegramLink) {
-          telegramLink.href = 'https://t.me/Asel_makeup?text=' + encodeURIComponent(details);
+          telegramLink.href = 'https://t.me/AselBeautyBookingBot';
           telegramLink.target = '_blank';
           telegramLink.rel = 'noopener noreferrer';
           telegramLink.removeAttribute('aria-disabled');
@@ -3035,7 +3035,7 @@
             const finalText = details + '\nНомер заявки: ' + result.booking_id;
             const encoded = encodeURIComponent(finalText);
             const whatsappUrl = 'https://wa.me/79854462183?text=' + encoded;
-            const telegramUrl = 'https://t.me/Asel_makeup?text=' + encoded;
+            const telegramUrl = 'https://t.me/AselBeautyBookingBot';
 
             whatsappLink.href = whatsappUrl;
             whatsappLink.target = '_blank';
